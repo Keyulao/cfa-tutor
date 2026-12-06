@@ -8,7 +8,7 @@ import remarkMath from "remark-math";
 export function MarkdownMessage({ children }: { children: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath]}
+      remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
       rehypePlugins={[rehypeKatex]}
       skipHtml
     >

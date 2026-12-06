@@ -6,8 +6,11 @@ import type {
   ResponseInputContent,
 } from "openai/resources/responses/responses";
 import { CFA_SYSTEM_INSTRUCTIONS, OPENAI_MODEL } from "@/lib/openai-config";
+import { hasValidImageSignature, SUPPORTED_IMAGE_TYPES } from "@/lib/image-validation";
+import { stripInternalCitationMarkers } from "@/lib/response-formatting";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -22,11 +25,11 @@ type ChatImage = {
   dataUrl: string;
 };
 
-const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGES_PER_MESSAGE = 4;
 const MAX_IMAGES_PER_CONVERSATION = 12;
+const MAX_REQUEST_BYTES = 36 * 1024 * 1024;
 
 function curriculumSourceLabel(filename: string) {
   const match = filename.match(/^cfa-program2026L1V(\d+)\.pdf$/i);
@@ -49,11 +52,15 @@ function getRetrievedCurriculumSources(response: Response) {
   }
 
   return [...filenames]
-    .map(curriculumSourceLabel)
+    .map((filename) => ({ label: curriculumSourceLabel(filename) }))
     .sort((left, right) => {
-      const leftVolume = Number(left.match(/Volume (\d+)/)?.[1] ?? Number.MAX_SAFE_INTEGER);
-      const rightVolume = Number(right.match(/Volume (\d+)/)?.[1] ?? Number.MAX_SAFE_INTEGER);
-      return leftVolume - rightVolume || left.localeCompare(right);
+      const leftVolume = Number(
+        left.label.match(/Volume (\d+)/)?.[1] ?? Number.MAX_SAFE_INTEGER,
+      );
+      const rightVolume = Number(
+        right.label.match(/Volume (\d+)/)?.[1] ?? Number.MAX_SAFE_INTEGER,
+      );
+      return leftVolume - rightVolume || left.label.localeCompare(right.label);
     });
 }
 
@@ -62,9 +69,11 @@ function parseImageDataUrl(dataUrl: string) {
   if (!match) return null;
 
   const padding = match[2].endsWith("==") ? 2 : match[2].endsWith("=") ? 1 : 0;
+  const bytes = Buffer.from(match[2], "base64");
   return {
     type: match[1],
     bytes: Math.floor((match[2].length * 3) / 4) - padding,
+    signatureIsValid: hasValidImageSignature(bytes, match[1]),
   };
 }
 
@@ -90,6 +99,7 @@ function isChatImage(value: unknown): value is ChatImage {
       parsed.type === image.type &&
       parsed.bytes > 0 &&
       parsed.bytes <= MAX_IMAGE_BYTES &&
+      parsed.signatureIsValid &&
       image.size === parsed.bytes,
   );
 }
@@ -120,19 +130,29 @@ function isChatMessage(value: unknown): value is ChatMessage {
 }
 
 export async function POST(request: Request) {
+  const origin = request.headers.get("origin");
+  if (origin && new URL(origin).origin !== new URL(request.url).origin) {
+    return Response.json({ error: "Cross-origin chat requests are not allowed." }, { status: 403 });
+  }
+
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
+    return Response.json({ error: "The chat request is too large." }, { status: 413 });
+  }
+
   const apiKey = process.env.OPENAI_API_KEY;
   const vectorStoreId = process.env.CFA_VECTOR_STORE_ID;
 
   if (!apiKey || apiKey === "PASTE_YOUR_KEY_HERE") {
     return Response.json(
-      { error: "OpenAI API key 尚未配置。请检查 .env.local。" },
+      { error: "The OpenAI API key is not configured. Check .env.local." },
       { status: 500 },
     );
   }
 
   if (!vectorStoreId) {
     return Response.json(
-      { error: "CFA 教材知识库尚未配置。请先运行 npm run ingest:curriculum。" },
+      { error: "The CFA curriculum knowledge base is not configured." },
       { status: 500 },
     );
   }
@@ -142,7 +162,7 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return Response.json({ error: "请求内容不是有效的 JSON。" }, { status: 400 });
+    return Response.json({ error: "The request body is not valid JSON." }, { status: 400 });
   }
 
   const messages =
@@ -151,7 +171,7 @@ export async function POST(request: Request) {
       : null;
 
   if (!messages || messages.length === 0 || messages.length > 40 || !messages.every(isChatMessage)) {
-    return Response.json({ error: "对话内容无效或过长。" }, { status: 400 });
+    return Response.json({ error: "The conversation is invalid or too long." }, { status: 400 });
   }
 
   const conversationImages = messages.flatMap((message) => message.images ?? []);
@@ -161,7 +181,10 @@ export async function POST(request: Request) {
     conversationImages.length > MAX_IMAGES_PER_CONVERSATION ||
     totalImageBytes > MAX_TOTAL_IMAGE_BYTES
   ) {
-    return Response.json({ error: "当前对话中的图片数量或总大小超出限制。" }, { status: 413 });
+    return Response.json(
+      { error: "The conversation exceeds the image count or size limit." },
+      { status: 413 },
+    );
   }
 
   try {
@@ -176,7 +199,7 @@ export async function POST(request: Request) {
           type: "input_text",
           text:
             message.content.trim() ||
-            "请分析这张 CFA 错题截图，识别题干、选项与相关信息，并按 CFA Tutor 的教学方式讲解。",
+            "Analyze this CFA question screenshot. Identify the question, choices, relevant information, and teach the solution using the CFA Tutor format.",
         },
         ...(message.images ?? []).map((image) => ({
           type: "input_image" as const,
@@ -205,18 +228,14 @@ export async function POST(request: Request) {
       store: false,
     });
 
-    const reply = response.output_text.trim();
+    const reply = stripInternalCitationMarkers(response.output_text);
 
     if (!reply) {
-      return Response.json({ error: "模型没有返回文字内容，请重试。" }, { status: 502 });
+      return Response.json({ error: "The model did not return a text response. Try again." }, { status: 502 });
     }
 
     const sources = getRetrievedCurriculumSources(response);
-    const message = sources.length
-      ? `${reply}\n\n---\n\n教材参考：\n${sources.map((source) => `- ${source}`).join("\n")}`
-      : reply;
-
-    return Response.json({ message, sources });
+    return Response.json({ message: reply, sources });
   } catch (error) {
     const status =
       typeof error === "object" && error && "status" in error
@@ -224,16 +243,16 @@ export async function POST(request: Request) {
         : 500;
 
     if (status === 401) {
-      return Response.json({ error: "OpenAI API key 无效，请检查 .env.local。" }, { status: 502 });
+      return Response.json({ error: "The OpenAI API key is invalid." }, { status: 502 });
     }
 
     if (status === 429) {
       return Response.json(
-        { error: "OpenAI API 请求过于频繁或可用额度不足，请稍后重试。" },
+        { error: "The AI service is busy or the API quota is unavailable. Try again shortly." },
         { status: 503 },
       );
     }
 
-    return Response.json({ error: "暂时无法连接 CFA Tutor，请稍后重试。" }, { status: 502 });
+    return Response.json({ error: "CFA Tutor could not complete the request. Try again shortly." }, { status: 502 });
   }
 }

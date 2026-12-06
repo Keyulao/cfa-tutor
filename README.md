@@ -10,7 +10,8 @@ CFA Tutor is a personal, AI-powered study assistant for reviewing CFA questions 
 - OpenAI File Search and Vector Store curriculum retrieval
 - English CFA tutoring using standard exam terminology
 - Markdown, tables, and KaTeX formula rendering
-- Browser-session multi-turn context
+- Persistent browser-local chat history using IndexedDB
+- Bounded multi-turn context with transparent curriculum source labels
 
 ## Environment setup
 
@@ -46,5 +47,10 @@ Then open [http://localhost:3000](http://localhost:3000).
 
 ```bash
 npm run lint
+npm test
 npm run build
 ```
+
+Round 1 baseline evidence and factual implementation decisions are recorded in
+[`docs/round-1/baseline-and-evaluation.md`](docs/round-1/baseline-and-evaluation.md) and
+[`docs/round-1/decision-log.md`](docs/round-1/decision-log.md).

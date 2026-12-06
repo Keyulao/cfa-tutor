@@ -1,0 +1,41 @@
+export type ChatImage = {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  src: string;
+};
+
+export type CurriculumSource = {
+  label: string;
+};
+
+export type Message = {
+  id: string;
+  role: "user" | "assistant";
+  text?: string;
+  images?: ChatImage[];
+  sources?: CurriculumSource[];
+  error?: boolean;
+};
+
+export type StoredConversation = {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: Message[];
+};
+
+export type ConversationSummary = Omit<StoredConversation, "messages">;
+
+export type ApiChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+  images?: Array<{
+    name: string;
+    type: string;
+    size: number;
+    dataUrl: string;
+  }>;
+};
