@@ -12,6 +12,8 @@ import {
   useState,
 } from "react";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
+import { MistakeEditor } from "@/components/MistakeEditor";
+import { MistakeNotebook } from "@/components/MistakeNotebook";
 import { prepareApiContext } from "@/lib/chat-context";
 import {
   deleteConversation,
@@ -24,6 +26,7 @@ import type {
   ConversationSummary,
   CurriculumSource,
   Message,
+  MistakeDraft,
   StoredConversation,
 } from "@/lib/chat-types";
 import {
@@ -82,6 +85,7 @@ function CurriculumSources({ sources }: { sources: CurriculumSource[] }) {
 }
 
 export function CfaTutor() {
+  const [activeModule, setActiveModule] = useState<"tutor" | "notebook">("tutor");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [text, setText] = useState("");
@@ -96,6 +100,9 @@ export function CfaTutor() {
   const [isDragging, setIsDragging] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
   const [attachmentError, setAttachmentError] = useState("");
+  const [extractingMessageId, setExtractingMessageId] = useState("");
+  const [extractionError, setExtractionError] = useState<{ messageId: string; text: string } | null>(null);
+  const [mistakeDraft, setMistakeDraft] = useState<{ draft: MistakeDraft; messageId: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -332,6 +339,55 @@ export function CfaTutor() {
     void requestAssistant(retryMessages, conversationEpochRef.current);
   };
 
+  const extractMistake = async (assistantMessage: Message) => {
+    if (extractingMessageId) return;
+    const assistantIndex = messages.findIndex((message) => message.id === assistantMessage.id);
+    let userMessage: Message | undefined;
+    let imageContextMessage: Message | undefined;
+    for (let index = assistantIndex - 1; index >= 0; index -= 1) {
+      if (!imageContextMessage && messages[index].role === "user" && messages[index].images?.length) {
+        imageContextMessage = messages[index];
+      }
+      if (!userMessage && messages[index].role === "user") {
+        userMessage = messages[index];
+      }
+      if (userMessage && imageContextMessage) break;
+    }
+    if (!userMessage) {
+      setExtractionError({ messageId: assistantMessage.id, text: "The related user question could not be found." });
+      return;
+    }
+
+    setExtractingMessageId(assistantMessage.id);
+    setExtractionError(null);
+    try {
+      const response = await fetch("/api/mistakes/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          questionText: userMessage.text ?? "",
+          ...(imageContextMessage && imageContextMessage.id !== userMessage.id
+            ? { questionText: `Original screenshot context: ${imageContextMessage.text || "[image only]"}\nFollow-up: ${userMessage.text || "[no text]"}` }
+            : {}),
+          assistantResponse: assistantMessage.text ?? "",
+          curriculumReferences: assistantMessage.sources?.map((source) => source.label) ?? [],
+          images: (imageContextMessage?.images ?? userMessage.images)?.map((image) => ({
+            type: image.type,
+            size: image.size,
+            dataUrl: image.src,
+          })),
+        }),
+      });
+      const result = (await response.json().catch(() => ({}))) as { draft?: MistakeDraft; error?: string };
+      if (!response.ok || !result.draft) throw new Error(result.error || "The notebook draft could not be generated.");
+      setMistakeDraft({ draft: result.draft, messageId: assistantMessage.id });
+    } catch (error) {
+      setExtractionError({ messageId: assistantMessage.id, text: error instanceof Error ? error.message : "The notebook draft could not be generated." });
+    } finally {
+      setExtractingMessageId("");
+    }
+  };
+
   const startNewChat = (persistCurrent = true) => {
     if (persistCurrent && conversationId && messagesRef.current.length && !storageError) {
       void saveConversation({
@@ -345,6 +401,7 @@ export function CfaTutor() {
         .catch(() => setStorageError("Chat history could not be saved. Browser storage may be full."));
     }
     abortActiveRequest();
+    setActiveModule("tutor");
     setConversationId(crypto.randomUUID());
     setConversationTitle("New chat");
     createdAtRef.current = Date.now();
@@ -453,12 +510,17 @@ export function CfaTutor() {
           <button className="sidebar-toggle mobile-only" onClick={() => setMobileSidebarOpen(false)} aria-label="Close sidebar">×</button>
         </div>
 
+        <div className="module-nav" aria-label="CFA Tutor modules">
+          <button title="AI Tutor" className={activeModule === "tutor" ? "module-active" : ""} onClick={() => { setActiveModule("tutor"); setMobileSidebarOpen(false); }}><span>AI</span><span className="module-label">AI Tutor</span></button>
+          <button title="Mistake Notebook" className={activeModule === "notebook" ? "module-active" : ""} onClick={() => { setActiveModule("notebook"); setMobileSidebarOpen(false); }}><span>N</span><span className="module-label">Mistake Notebook</span></button>
+        </div>
+
         <button className="new-chat-button" onClick={() => startNewChat()} title="New chat">
           <span className="new-chat-plus">+</span>
           {!sidebarCollapsed && <span>New Chat</span>}
         </button>
 
-        {!sidebarCollapsed && (
+        {!sidebarCollapsed && activeModule === "tutor" && (
           <nav className="conversation-history" aria-label="Chat history">
             <span className="history-label">Recent chats</span>
             {historyReady && conversationSummaries.length === 0 && <p className="history-empty">Your saved conversations will appear here.</p>}
@@ -480,13 +542,14 @@ export function CfaTutor() {
         </div>
       </aside>
 
-      <main className={`main-panel ${isDragging ? "is-dragging" : ""}`} onDragEnter={(event) => { event.preventDefault(); setIsDragging(true); }} onDragOver={(event) => event.preventDefault()} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsDragging(false); }} onDrop={handleDrop}>
+      <main className={`main-panel ${activeModule === "tutor" && isDragging ? "is-dragging" : ""}`} onDragEnter={(event) => { if (activeModule !== "tutor") return; event.preventDefault(); setIsDragging(true); }} onDragOver={(event) => { if (activeModule === "tutor") event.preventDefault(); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsDragging(false); }} onDrop={(event) => { if (activeModule === "tutor") handleDrop(event); }}>
         <header className="mobile-header">
           <button onClick={() => setMobileSidebarOpen(true)} aria-label="Open sidebar">☰</button>
-          <span>{conversationTitle}</span>
-          <button onClick={() => startNewChat()} aria-label="New chat">+</button>
+          <span>{activeModule === "tutor" ? conversationTitle : "Mistake Notebook"}</span>
+          {activeModule === "tutor" ? <button onClick={() => startNewChat()} aria-label="New chat">+</button> : <span className="mobile-header-spacer" />}
         </header>
 
+        {activeModule === "notebook" ? <div className="notebook-scroll"><MistakeNotebook /></div> : <>
         {isDragging && <div className="drop-overlay"><div><span>+</span><strong>Drop image here</strong><small>PNG, JPEG, or WebP · up to 10 MB each</small></div></div>}
 
         <div className="conversation" ref={scrollRef}>
@@ -515,6 +578,7 @@ export function CfaTutor() {
                     <MarkdownMessage>{message.text ?? ""}</MarkdownMessage>
                     {!!message.sources?.length && <CurriculumSources sources={message.sources} />}
                     {message.error && <button className="retry-button" onClick={() => retryMessage(message.id)}>Try again</button>}
+                    {!message.error && message.text && <div className="save-mistake-row"><button className="save-mistake-button" disabled={Boolean(extractingMessageId)} onClick={() => void extractMistake(message)}>{extractingMessageId === message.id ? "Preparing notebook draft…" : "Save to Mistake Notebook"}</button>{extractionError?.messageId === message.id && <span role="alert">{extractionError.text}</span>}</div>}
                   </div>
                 </article>
               ))}
@@ -546,6 +610,9 @@ export function CfaTutor() {
             <p className={`privacy-note ${attachmentError || storageError ? "attachment-error" : ""}`} aria-live="polite">{composerStatus}</p>
           </div>
         </div>
+        </>}
+
+        {mistakeDraft && <MistakeEditor initial={mistakeDraft.draft} sourceConversationId={conversationId} sourceMessageId={mistakeDraft.messageId} onCancel={() => setMistakeDraft(null)} onSaved={() => { setMistakeDraft(null); setActiveModule("notebook"); }} />}
       </main>
     </div>
   );

@@ -12,6 +12,9 @@ CFA Tutor is a personal, AI-powered study assistant for reviewing CFA questions 
 - Markdown, tables, and KaTeX formula rendering
 - Persistent browser-local chat history using IndexedDB
 - Bounded multi-turn context with transparent curriculum source labels
+- AI-assisted Mistake Notebook extraction with an editable review step
+- Local notebook search, topic/error filters, review status, editing, and deletion
+- Ten optional CFA Level I demo questions for project presentation
 
 ## Environment setup
 
@@ -54,3 +57,7 @@ npm run build
 Round 1 baseline evidence and factual implementation decisions are recorded in
 [`docs/round-1/baseline-and-evaluation.md`](docs/round-1/baseline-and-evaluation.md) and
 [`docs/round-1/decision-log.md`](docs/round-1/decision-log.md).
+
+Round 2 evidence and decisions are recorded in
+[`docs/round-2/evaluation.md`](docs/round-2/evaluation.md) and
+[`docs/round-2/decision-log.md`](docs/round-2/decision-log.md).
