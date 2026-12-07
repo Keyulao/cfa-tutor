@@ -94,8 +94,8 @@ button { color: inherit; }
 .module-nav button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0 9px; border: 0; border-radius: 9px; background: transparent; color: #616864; cursor: pointer; font-size: 13px; text-align: left; }
 .module-nav button:hover { background: #e9ebe9; color: var(--ink); }
 .module-nav .module-active { background: #e3e8e5; color: #26302b; font-weight: 650; }
-.module-nav button span { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 7px; background: rgba(255,255,255,.75); color: var(--green); font-size: 10px; font-weight: 750; }
-.module-nav button .module-label { display: initial; width: auto; height: auto; border-radius: 0; background: transparent; color: inherit; font-size: inherit; font-weight: inherit; }
+.module-nav button > span:first-child { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 7px; background: rgba(255,255,255,.75); color: var(--green); font-size: 10px; font-weight: 750; }
+.module-nav button .module-label { display: block; flex: 1; min-width: 0; white-space: nowrap; color: inherit; font-size: inherit; font-weight: inherit; text-align: left; }
 .sidebar-collapsed .module-nav button { justify-content: center; padding: 0; }
 .sidebar-collapsed .module-nav .module-label { display: none; }
 
